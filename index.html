@@ -1,354 +1,496 @@
 
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
-<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Autonomous Vehicle Object Detector</title>
-
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<title>AI Lane Obstacle Detection</title>
 
 <style>
-* { box-sizing: border-box; }
-
 body {
-  margin: 0;
-  padding: 20px;
-  font-family: Arial, sans-serif;
-  background: #101827;
-  color: white;
+  background:#101820;
+  color:white;
+  font-family:Arial;
+  text-align:center;
+  margin:10px;
 }
-
-.container {
-  max-width: 900px;
-  margin: auto;
-}
-
-h1 { text-align: center; font-size: 27px; }
-
-.subtitle {
-  text-align: center;
-  color: #b9c5d6;
-  line-height: 1.5;
-}
-
-.controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  justify-content: center;
-  margin: 20px 0;
-}
-
-button, select {
-  padding: 12px 15px;
-  border: 0;
-  border-radius: 8px;
-  font-size: 15px;
-}
-
-button {
-  background: #22c55e;
-  color: #07150b;
-  font-weight: bold;
-  cursor: pointer;
-}
-
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.secondary { background: #334155; color: white; }
-
-#status {
-  text-align: center;
-  color: #93c5fd;
-  margin: 15px 0;
-}
-
-.camera-box {
-  position: relative;
-  width: 100%;
-  overflow: hidden;
-  background: #000;
-  border-radius: 12px;
-  min-height: 220px;
-}
+h2 { color:#00d5ff; }
 
 video {
-  display: block;
-  width: 100%;
-  height: auto;
+  width:100%;
+  max-height:350px;
+  background:black;
+  border-radius:12px;
 }
-
-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
+button {
+  padding:13px;
+  margin:5px;
+  border:0;
+  border-radius:8px;
+  background:#00bcd4;
+  font-weight:bold;
 }
-
-.panel {
-  background: #1e293b;
-  padding: 16px;
-  margin-top: 18px;
-  border-radius: 10px;
+.box {
+  background:#263442;
+  padding:12px;
+  margin:8px;
+  border-radius:10px;
 }
-
-#results {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.num {
+  font-size:28px;
+  font-weight:bold;
 }
-
-.tag {
-  padding: 8px 10px;
-  background: #334155;
-  border-radius: 7px;
-  font-size: 14px;
-}
-
-.note {
-  color: #cbd5e1;
-  font-size: 14px;
-  line-height: 1.6;
-}
+canvas { display:none; }
 </style>
 </head>
 
 <body>
-<div class="container">
-  <h1>Autonomous Vehicle Object Detector</h1>
 
-  <p class="subtitle">
-    Real-time camera detection for people, vehicles, animals
-    and other supported objects.
-  </p>
+<h2>AI LANE OBSTACLE DETECTION</h2>
 
-  <div class="controls">
-    <select id="cameraMode" aria-label="Camera selection">
-      <option value="environment">Phone rear camera</option>
-      <option value="user">Front camera / webcam</option>
-    </select>
+<video id="camera" autoplay playsinline muted></video>
 
-    <button id="startBtn">Start Detection</button>
-    <button id="stopBtn" class="secondary" disabled>Stop Camera</button>
-  </div>
-
-  <div id="status">Loading the AI model...</div>
-
-  <div class="camera-box">
-    <video id="video" autoplay playsinline muted></video>
-    <canvas id="canvas"></canvas>
-  </div>
-
-  <div class="panel">
-    <h3>Detected Objects</h3>
-    <div id="results">
-      <span class="tag">Waiting for camera...</span>
-    </div>
-  </div>
-
-  <div class="panel">
-    <h3>Detection Information</h3>
-    <p class="note">
-      Bounding boxes show where the model believes objects are located.
-      Confidence values indicate the model's prediction score.
-      Results depend on lighting, camera quality, object size and distance.
-    </p>
-    <p class="note">
-      This initial model supports common pretrained classes.
-      It is not specifically trained to detect stones, gravel, tree trunks
-      or every possible animal and vehicle. Those require additional
-      training and testing.
-    </p>
-  </div>
+<div>
+  <button onclick="startCamera()">START CAMERA</button>
+  <button onclick="startAI()">START AI</button>
+  <button onclick="connectBLE()">CONNECT ESP32</button>
+  <button onclick="stopAI()">STOP</button>
 </div>
 
-<script>
-const video = document.getElementById("video");
-const canvas = document.getElementById("canvas");
-const ctx = canvas.getContext("2d");
-const statusText = document.getElementById("status");
-const results = document.getElementById("results");
-const startBtn = document.getElementById("startBtn");
-const stopBtn = document.getElementById("stopBtn");
-const cameraMode = document.getElementById("cameraMode");
+<div class="box">
+  AI STATUS: <span id="status">Not started</span>
+</div>
 
-let model = null;
-let stream = null;
+<div class="box">
+  <div>TOTAL LANE OBSTACLES</div>
+  <div class="num" id="total">0</div>
+</div>
+
+<div class="box">
+  NEAR (0–3 m)
+  <div class="num" id="near">0</div>
+</div>
+
+<div class="box">
+  MIDDLE (3–6 m)
+  <div class="num" id="middle">0</div>
+</div>
+
+<div class="box">
+  FAR (6–10 m)
+  <div class="num" id="far">0</div>
+</div>
+
+<div class="box">
+  LANE STATUS:
+  <div class="num" id="lane">WAITING</div>
+</div>
+
+<div class="box">
+  <canvas id="depthCanvas"></canvas>
+  <canvas id="frameCanvas"></canvas>
+  <canvas id="debugCanvas"></canvas>
+  <div>Depth / Lane Processing</div>
+  <canvas id="displayCanvas"
+    style="display:block;width:100%;height:auto">
+  </canvas>
+</div>
+
+<script type="module">
+
+import { pipeline, env }
+from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
+
+const video = document.getElementById("camera");
+
+const depthCanvas = document.getElementById("depthCanvas");
+const frameCanvas = document.getElementById("frameCanvas");
+const debugCanvas = document.getElementById("debugCanvas");
+const displayCanvas = document.getElementById("displayCanvas");
+
+const depthCtx = depthCanvas.getContext("2d");
+const frameCtx = frameCanvas.getContext("2d");
+const debugCtx = debugCanvas.getContext("2d");
+const displayCtx = displayCanvas.getContext("2d");
+
+let ai = null;
 let running = false;
-let detecting = false;
-let animationId = null;
-let lastDetection = 0;
+let busy = false;
+let device = null;
+let txChar = null;
 
-async function loadModel() {
-  try {
-    statusText.textContent = "Loading AI model. Please wait...";
-    model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
-    statusText.textContent = "AI model ready. Press Start Detection.";
-    startBtn.disabled = false;
-  } catch (error) {
-    console.error(error);
-    statusText.textContent =
-      "Model loading failed. Check internet connection and reload.";
-  }
+const W = 320;
+const H = 240;
+
+const LANE_LEFT = 0.25;
+const LANE_RIGHT = 0.75;
+
+// IMPORTANT:
+// These values are calibration placeholders.
+// They are NOT universal depth-to-metre conversions.
+const CAL_NEAR = 0.70;
+const CAL_MIDDLE = 0.45;
+const CAL_FAR = 0.25;
+
+// Only depth contrasts are used for the initial
+// experimental obstacle-region detection.
+const DEPTH_THRESHOLD = 24;
+
+function setStatus(s) {
+  document.getElementById("status").innerText = s;
 }
 
 async function startCamera() {
-  if (!model) {
-    statusText.textContent = "AI model is still loading.";
-    return;
-  }
-
-  stopCamera();
-
   try {
-    statusText.textContent = "Requesting camera permission...";
-
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
+    const stream = await navigator.mediaDevices.getUserMedia({
       video: {
-        facingMode: { ideal: cameraMode.value },
-        width: { ideal: 640 },
-        height: { ideal: 480 }
-      }
+        facingMode: "environment",
+        width: {ideal:640},
+        height: {ideal:480}
+      },
+      audio:false
     });
 
     video.srcObject = stream;
     await video.play();
 
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    setStatus("Camera ready");
 
-    running = true;
-    detecting = false;
-    lastDetection = 0;
-
-    startBtn.disabled = true;
-    stopBtn.disabled = false;
-    cameraMode.disabled = true;
-
-    statusText.textContent = "Camera running. Detecting objects...";
-    animationId = requestAnimationFrame(detectLoop);
-
-  } catch (error) {
-    console.error(error);
-    statusText.textContent =
-      "Cannot open camera. Allow camera permission and use HTTPS.";
-    stopCamera();
+  } catch(e) {
+    alert("Camera error: " + e.message);
   }
 }
 
-async function detectLoop(timestamp) {
-  if (!running) return;
+async function startAI() {
 
-  animationId = requestAnimationFrame(detectLoop);
-
-  // Limit inference frequency to reduce phone workload.
-  if (detecting || timestamp - lastDetection < 180) return;
-  if (video.readyState < 2 || !video.videoWidth) return;
-
-  detecting = true;
-  lastDetection = timestamp;
+  if (!video.srcObject) {
+    alert("Start camera first");
+    return;
+  }
 
   try {
-    const predictions = await model.detect(video);
+    setStatus("Loading AI model...");
 
-    if (!running) return;
+    ai = await pipeline(
+      "depth-estimation",
+      "onnx-community/depth-anything-v2-small",
+      { device:"wasm" }
+    );
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    depthCanvas.width = W;
+    depthCanvas.height = H;
+    frameCanvas.width = W;
+    frameCanvas.height = H;
+    debugCanvas.width = W;
+    debugCanvas.height = H;
+    displayCanvas.width = W;
+    displayCanvas.height = H;
 
-    const visible = predictions.filter(p => p.score >= 0.40);
+    running = true;
+    setStatus("AI running");
 
-    for (const p of visible) {
-      const [x, y, w, h] = p.bbox;
+    processLoop();
 
-      ctx.strokeStyle = "#22f5a0";
-      ctx.lineWidth = Math.max(2, canvas.width / 320);
-      ctx.strokeRect(x, y, w, h);
+  } catch(e) {
+    setStatus("AI error");
+    alert(e.message);
+  }
+}
 
-      const label =
-        p.class + " " + (p.score * 100).toFixed(1) + "%";
+function getDepthValue(data, x, y, dw, dh) {
+  const px = Math.min(dw-1,Math.max(0,x));
+  const py = Math.min(dh-1,Math.max(0,y));
+  return data[py*dw+px];
+}
 
-      ctx.font = "bold 15px Arial";
-      const textWidth = ctx.measureText(label).width;
-      const labelY = Math.max(0, y - 25);
+// Find groups of connected occupied cells.
+function findGroups(mask, cols, rows) {
 
-      ctx.fillStyle = "#22f5a0";
-      ctx.fillRect(x, labelY, textWidth + 12, 24);
+  const seen = new Uint8Array(mask.length);
+  const groups = [];
 
-      ctx.fillStyle = "#07150b";
-      ctx.fillText(label, x + 6, labelY + 17);
+  for(let i=0;i<mask.length;i++) {
+
+    if(!mask[i] || seen[i]) continue;
+
+    let stack=[i];
+    let group=[];
+
+    seen[i]=1;
+
+    while(stack.length) {
+
+      let p=stack.pop();
+      group.push(p);
+
+      let x=p%cols;
+      let y=Math.floor(p/cols);
+
+      for(let dy=-1;dy<=1;dy++) {
+        for(let dx=-1;dx<=1;dx++) {
+
+          if(dx===0 && dy===0) continue;
+
+          let nx=x+dx;
+          let ny=y+dy;
+
+          if(nx<0||ny<0||nx>=cols||ny>=rows)
+            continue;
+
+          let ni=ny*cols+nx;
+
+          if(mask[ni] && !seen[ni]) {
+            seen[ni]=1;
+            stack.push(ni);
+          }
+        }
+      }
     }
 
-    results.innerHTML = "";
+    if(group.length>=3) groups.push(group);
+  }
 
-    if (visible.length === 0) {
-      results.textContent = "No supported objects detected.";
-    } else {
-      visible.forEach(p => {
-        const tag = document.createElement("span");
-        tag.className = "tag";
-        tag.textContent =
-          p.class + " — " + (p.score * 100).toFixed(1) + "%";
-        results.appendChild(tag);
-      });
+  return groups;
+}
+
+function analyseDepth(depthData,dw,dh) {
+
+  const cols=16;
+  const rows=12;
+
+  const grid=new Float32Array(cols*rows);
+
+  // Sample the depth map inside the virtual lane.
+  for(let y=0;y<rows;y++) {
+    for(let x=0;x<cols;x++) {
+
+      const ix=Math.floor(
+        (LANE_LEFT+(LANE_RIGHT-LANE_LEFT)*(x+0.5)/cols)*dw
+      );
+
+      const iy=Math.floor(
+        (0.25+0.70*(y+0.5)/rows)*dh
+      );
+
+      grid[y*cols+x]=getDepthValue(
+        depthData,ix,iy,dw,dh
+      );
+    }
+  }
+
+  // Estimate the expected floor depth from the
+  // lower-centre part of the image.
+  // This is a heuristic, not semantic floor segmentation.
+  let floor=[];
+
+  for(let y=rows-3;y<rows;y++) {
+    for(let x=cols/2-2;x<=cols/2+1;x++) {
+      floor.push(grid[y*cols+x]);
+    }
+  }
+
+  floor.sort((a,b)=>a-b);
+  const floorReference=floor[Math.floor(floor.length/2)];
+
+  const mask=new Uint8Array(cols*rows);
+
+  for(let y=0;y<rows;y++) {
+    for(let x=0;x<cols;x++) {
+
+      const value=grid[y*cols+x];
+
+      // Depth Anything output is inverse/relative depth:
+      // higher values generally mean nearer.
+      // Only a rough foreground contrast test.
+      if(value>floorReference+DEPTH_THRESHOLD) {
+        mask[y*cols+x]=1;
+      }
+    }
+  }
+
+  const groups=findGroups(mask,cols,rows);
+
+  let near=0,middle=0,far=0;
+  const boxes=[];
+
+  for(const group of groups) {
+
+    let minX=cols,maxX=0,minY=rows,maxY=0;
+    let sumDepth=0;
+
+    for(const p of group) {
+      const x=p%cols;
+      const y=Math.floor(p/cols);
+
+      minX=Math.min(minX,x);
+      maxX=Math.max(maxX,x);
+      minY=Math.min(minY,y);
+      maxY=Math.max(maxY,y);
+
+      sumDepth+=grid[p];
     }
 
-    statusText.textContent =
-      "Live detection running · " + visible.length + " object(s) detected";
+    const avg=sumDepth/group.length;
 
-  } catch (error) {
-    console.error(error);
-    statusText.textContent = "Detection error. See browser console.";
-  } finally {
-    detecting = false;
+    // Relative depth class only.
+    // Calibration values must be measured and tuned.
+    if(avg>=CAL_NEAR*255) near++;
+    else if(avg>=CAL_MIDDLE*255) middle++;
+    else if(avg>=CAL_FAR*255) far++;
+
+    boxes.push({
+      x:minX,y:minY,
+      w:maxX-minX+1,
+      h:maxY-minY+1
+    });
+  }
+
+  return {near,middle,far,boxes,cols,rows,mask};
+}
+
+function drawResults(result) {
+
+  displayCtx.drawImage(video,0,0,W,H);
+
+  // Draw virtual lane.
+  displayCtx.strokeStyle="#00ffff";
+  displayCtx.lineWidth=2;
+
+  displayCtx.strokeRect(
+    W*LANE_LEFT, H*0.25,
+    W*(LANE_RIGHT-LANE_LEFT),H*0.70
+  );
+
+  const {near,middle,far,boxes,cols,rows}=result;
+
+  boxes.forEach(b=>{
+
+    displayCtx.strokeStyle="#ff3030";
+    displayCtx.lineWidth=2;
+
+    displayCtx.strokeRect(
+      W*LANE_LEFT + b.x/cols*W*(LANE_RIGHT-LANE_LEFT),
+      H*0.25+b.y/rows*H*0.70,
+      b.w/cols*W*(LANE_RIGHT-LANE_LEFT),
+      b.h/rows*H*0.70
+    );
+  });
+
+  const total=near+middle+far;
+
+  document.getElementById("near").innerText=near;
+  document.getElementById("middle").innerText=middle;
+  document.getElementById("far").innerText=far;
+  document.getElementById("total").innerText=total;
+
+  document.getElementById("lane").innerText=
+    total>0?"BLOCKED":"CLEAR";
+
+  return total;
+}
+
+async function processLoop() {
+
+  if(!running) return;
+
+  if(busy) {
+    requestAnimationFrame(processLoop);
+    return;
+  }
+
+  busy=true;
+
+  try {
+
+    frameCtx.drawImage(video,0,0,W,H);
+
+    const result=await ai(frameCanvas);
+
+    const depth=result.depth;
+
+    const dw=depth.width;
+    const dh=depth.height;
+
+    depthCanvas.width=dw;
+    depthCanvas.height=dh;
+
+    depthCtx.drawImage(depth.toCanvas(),0,0);
+
+    const depthPixels=depthCtx.getImageData(
+      0,0,dw,dh
+    ).data;
+
+    const depthData=new Uint8Array(dw*dh);
+
+    for(let i=0;i<depthData.length;i++) {
+      depthData[i]=depthPixels[i*4];
+    }
+
+    const analysis=analyseDepth(depthData,dw,dh);
+
+    const total=drawResults(analysis);
+
+    if(txChar) {
+      const msg=`N:${analysis.near},M:${analysis.middle},F:${analysis.far},T:${total}`;
+      await txChar.writeValue(
+        new TextEncoder().encode(msg)
+      );
+    }
+
+  } catch(e) {
+    console.error(e);
+    setStatus("Processing error: "+e.message);
+  }
+
+  busy=false;
+
+  setTimeout(processLoop,500);
+}
+
+async function connectBLE() {
+
+  try {
+
+    device=await navigator.bluetooth.requestDevice({
+      filters:[{services:[
+        "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+      ]}]
+    });
+
+    const server=await device.gatt.connect();
+
+    const service=await server.getPrimaryService(
+      "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+    );
+
+    txChar=await service.getCharacteristic(
+      "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+    );
+
+    setStatus("ESP32 BLE connected");
+
+  } catch(e) {
+    alert("BLE error: "+e.message);
   }
 }
 
-function stopCamera() {
-  running = false;
+function stopAI() {
 
-  if (animationId !== null) {
-    cancelAnimationFrame(animationId);
-    animationId = null;
+  running=false;
+  busy=false;
+
+  if(video.srcObject) {
+    video.srcObject.getTracks().forEach(t=>t.stop());
+    video.srcObject=null;
   }
 
-  if (stream) {
-    stream.getTracks().forEach(track => track.stop());
-    stream = null;
+  if(device && device.gatt.connected) {
+    device.gatt.disconnect();
   }
 
-  video.pause();
-  video.srcObject = null;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  startBtn.disabled = !model;
-  stopBtn.disabled = true;
-  cameraMode.disabled = false;
-
-  results.textContent = "Camera stopped.";
-  statusText.textContent = model
-    ? "Camera stopped. Press Start Detection to restart."
-    : "Loading AI model...";
+  txChar=null;
+  setStatus("Stopped");
 }
 
-startBtn.disabled = true;
-stopBtn.disabled = true;
-
-startBtn.addEventListener("click", startCamera);
-stopBtn.addEventListener("click", stopCamera);
-
-if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-  loadModel();
-} else {
-  statusText.textContent =
-    "Camera API unavailable. Open this site using HTTPS in a supported browser.";
-}
 </script>
 </body>
 </html>
