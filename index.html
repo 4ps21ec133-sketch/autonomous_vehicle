@@ -5,10 +5,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title>AI Lane Detector</title>
+<title>AI Autonomous Lane Detector</title>
 
 <style>
-* { box-sizing:border-box; }
+* {
+  box-sizing:border-box;
+}
 
 body {
   margin:0;
@@ -18,7 +20,10 @@ body {
   font-family:Arial,sans-serif;
 }
 
-h2 { color:#00d5ff; text-align:center; }
+h2 {
+  color:#00d5ff;
+  text-align:center;
+}
 
 video, #view {
   width:100%;
@@ -61,7 +66,10 @@ button:disabled {
   margin-top:8px;
 }
 
-.small { color:#b8c7d5; font-size:13px; }
+.small {
+  color:#b8c7d5;
+  font-size:13px;
+}
 
 input {
   width:90px;
@@ -69,11 +77,17 @@ input {
   border-radius:6px;
 }
 
-#status { color:#00d5ff; }
+#status {
+  color:#00d5ff;
+}
 
-canvas { display:none; }
+canvas {
+  display:none;
+}
 
-#view { display:block; }
+#view {
+  display:block;
+}
 
 </style>
 </head>
@@ -94,76 +108,112 @@ canvas { display:none; }
 </div>
 
 <div class="box">
-  STATUS
-  <div id="status">Ready</div>
+STATUS
+<div id="status">Ready</div>
 </div>
 
 <div class="box">
-  TOTAL OBSTACLE REGIONS
-  <div class="number" id="total">--</div>
+TOTAL OBSTACLE REGIONS
+<div class="number" id="total">0</div>
 </div>
 
 <div class="box">
-  NEAR (0–3 m)
-  <div class="number" id="near">--</div>
+NEAR (0–3 m)
+<div class="number" id="near">0</div>
 </div>
 
 <div class="box">
-  MIDDLE (3–6 m)
-  <div class="number" id="middle">--</div>
+MIDDLE (3–6 m)
+<div class="number" id="middle">0</div>
 </div>
 
 <div class="box">
-  FAR (6–10 m)
-  <div class="number" id="far">--</div>
+FAR (6–10 m)
+<div class="number" id="far">0</div>
 </div>
 
 <div class="box">
-  LANE STATUS
-  <div class="number" id="lane">WAITING</div>
+LANE STATUS
+<div class="number" id="lane">WAITING</div>
 </div>
 
 <div class="box">
-  <b>DEPTH CALIBRATION</b>
-  <p class="small">
-    Place a test object at a measured distance
-    inside the lane, then save its depth value.
-  </p>
 
-  <input id="knownDistance"
-         type="number"
-         min="0.1"
-         max="10"
-         step="0.1"
-         value="3">
+<b>FLOOR CALIBRATION</b>
 
-  <button id="calibrateBtn">SAVE DISTANCE</button>
+<p class="small">
+Keep the lane completely empty.
+Press the button to learn the floor.
+</p>
 
-  <p id="calStatus" class="small">
-    Calibration points: 0
-  </p>
+<button id="floorBtn">SET CLEAR FLOOR</button>
+
+<p id="floorStatus" class="small">
+Floor reference: Not set
+</p>
+
 </div>
 
 <div class="box">
-  <b>LIVE LANE VIEW</b>
-  <canvas id="view"></canvas>
-  <p class="small">
-    Blue = lane boundary. Red = estimated occupied region.
-  </p>
+
+<b>DEPTH CALIBRATION</b>
+
+<p class="small">
+Place an object at a measured distance
+inside the centre of the lane.
+Save at least two different distances.
+</p>
+
+<input
+id="knownDistance"
+type="number"
+min="0.1"
+max="10"
+step="0.1"
+value="3">
+
+<button id="calibrateBtn">SAVE DISTANCE</button>
+
+<p id="calStatus" class="small">
+Calibration points: 0
+</p>
+
 </div>
+
+<div class="box">
+
+<b>LIVE LANE VIEW</b>
+
+<canvas id="view"></canvas>
+
+<p class="small">
+Blue = lane boundary.
+Red = detected obstacle.
+</p>
+
+</div>
+
+<canvas id="inputCanvas"></canvas>
 
 <script type="module">
 
 import { pipeline } from
 "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 
+// =====================================
+// BASIC SETTINGS
+// =====================================
+
 const $ = id => document.getElementById(id);
 
 const video = $("camera");
+
 const view = $("view");
+
 const ctx = view.getContext("2d");
 
-const inputCanvas = document.createElement("canvas");
+const inputCanvas = $("inputCanvas");
+
 const inputCtx = inputCanvas.getContext("2d");
 
 const W = 320;
@@ -175,55 +225,98 @@ view.height = H;
 inputCanvas.width = W;
 inputCanvas.height = H;
 
+// =====================================
+// VARIABLES
+// =====================================
+
 let model = null;
+
 let cameraStream = null;
+
 let running = false;
+
 let busy = false;
+
 let bleCharacteristic = null;
 
+let bleDevice = null;
+
 let lastResult = null;
-let calibration = [];
+
+// =====================================
+// GRID SETTINGS
+// =====================================
 
 const COLS = 16;
 const ROWS = 12;
 
-// Virtual lane boundaries.
+// Lane boundary
+
 const LEFT = 0.25;
 const RIGHT = 0.75;
+
 const TOP = 0.20;
 const BOTTOM = 0.95;
 
-// Minimum depth contrast for an occupied cell.
-// This is an experimental tuning value.
-const DEPTH_THRESHOLD = 0.10;
+// Minimum obstacle size
 
-// --------------------------------
+const MIN_CELLS = 6;
+
+// Temporal confirmation
+
+const temporalHits =
+new Uint8Array(COLS * ROWS);
+
+// =====================================
+// FLOOR REFERENCE
+// =====================================
+
+// Empty floor depth for every grid cell
+
+let floorReference = null;
+
+// Natural depth variation for every cell
+
+let floorNoise = null;
+
+// =====================================
+// DISTANCE CALIBRATION
+// =====================================
+
+let calibration = [];
+
+// =====================================
 // STATUS
-// --------------------------------
+// =====================================
 
 function status(message) {
+
   $("status").textContent = message;
+
 }
 
-// --------------------------------
+// =====================================
 // CAMERA
-// --------------------------------
+// =====================================
 
 async function startCamera() {
 
   try {
 
-    if (cameraStream) return;
+    if(cameraStream) return;
 
     cameraStream =
-      await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: {ideal:"environment"},
-          width: {ideal:640},
-          height: {ideal:480}
-        },
-        audio:false
-      });
+    await navigator.mediaDevices.getUserMedia({
+
+      video: {
+        facingMode: {ideal:"environment"},
+        width: {ideal:640},
+        height: {ideal:480}
+      },
+
+      audio:false
+
+    });
 
     video.srcObject = cameraStream;
 
@@ -231,37 +324,48 @@ async function startCamera() {
 
     status("Camera started");
 
-  } catch(error) {
+  }
+
+  catch(error) {
 
     console.error(error);
+
     status("Camera error: " + error.message);
 
   }
+
 }
 
-// --------------------------------
+// =====================================
 // LOAD AI MODEL
-// --------------------------------
+// =====================================
 
 async function startAI() {
 
-  if (!cameraStream) {
+  if(!cameraStream) {
+
     alert("Start camera first");
+
     return;
+
   }
 
-  if (running) return;
+  if(running) return;
 
   try {
 
     $("aiBtn").disabled = true;
+
     status("Loading depth model...");
 
-    if (!model) {
+    if(!model) {
 
       model = await pipeline(
+
         "depth-estimation",
+
         "onnx-community/depth-anything-v2-small"
+
       );
 
     }
@@ -272,7 +376,9 @@ async function startAI() {
 
     processFrame();
 
-  } catch(error) {
+  }
+
+  catch(error) {
 
     console.error(error);
 
@@ -280,7 +386,9 @@ async function startAI() {
 
     running = false;
 
-  } finally {
+  }
+
+  finally {
 
     $("aiBtn").disabled = false;
 
@@ -288,9 +396,9 @@ async function startAI() {
 
 }
 
-// --------------------------------
-// DEPTH MODEL
-// --------------------------------
+// =====================================
+// GET DEPTH
+// =====================================
 
 async function getDepth() {
 
@@ -303,23 +411,28 @@ async function getDepth() {
   const dims = tensor.dims;
 
   const dh = dims[dims.length-2];
+
   const dw = dims[dims.length-1];
 
   return {
+
     data:tensor.data,
+
     width:dw,
+
     height:dh
+
   };
 
 }
 
-// --------------------------------
+// =====================================
 // MEDIAN
-// --------------------------------
+// =====================================
 
 function median(values) {
 
-  if (!values.length) return 0;
+  if(!values.length) return 0;
 
   const a = [...values].sort((x,y)=>x-y);
 
@@ -327,79 +440,37 @@ function median(values) {
 
 }
 
-// --------------------------------
-// DEPTH SAMPLE
-// --------------------------------
+// =====================================
+// READ DEPTH
+// =====================================
 
 function sampleDepth(depth,x,y) {
 
   const px = Math.min(
+
     depth.width-1,
+
     Math.max(0,Math.floor(x*depth.width))
+
   );
 
   const py = Math.min(
+
     depth.height-1,
+
     Math.max(0,Math.floor(y*depth.height))
+
   );
 
   return depth.data[py*depth.width+px];
 
 }
 
-// --------------------------------
-// CALIBRATION
-// --------------------------------
+// =====================================
+// READ GRID
+// =====================================
 
-function getDistance(depthValue) {
-
-  if (calibration.length < 2) return null;
-
-  const points = [...calibration]
-    .sort((a,b)=>a.depth-b.depth);
-
-  // Interpolate between measured points.
-  let a,b;
-
-  if (depthValue <= points[0].depth) {
-    a=points[0];
-    b=points[1];
-  }
-  else if (depthValue >= points[points.length-1].depth) {
-    a=points[points.length-2];
-    b=points[points.length-1];
-  }
-  else {
-
-    for(let i=0;i<points.length-1;i++) {
-
-      if(depthValue>=points[i].depth &&
-         depthValue<=points[i+1].depth) {
-
-        a=points[i];
-        b=points[i+1];
-        break;
-      }
-
-    }
-
-  }
-
-  if (b.depth===a.depth) return null;
-
-  const ratio =
-    (depthValue-a.depth)/(b.depth-a.depth);
-
-  return a.distance +
-    ratio*(b.distance-a.distance);
-
-}
-
-// --------------------------------
-// DEPTH ANALYSIS
-// --------------------------------
-
-function analyse(depth) {
+function readGrid(depth) {
 
   const grid = [];
 
@@ -408,10 +479,10 @@ function analyse(depth) {
     for(let x=0;x<COLS;x++) {
 
       const nx =
-        LEFT+(RIGHT-LEFT)*(x+0.5)/COLS;
+      LEFT+(RIGHT-LEFT)*(x+0.5)/COLS;
 
       const ny =
-        TOP+(BOTTOM-TOP)*(y+0.5)/ROWS;
+      TOP+(BOTTOM-TOP)*(y+0.5)/ROWS;
 
       grid.push(sampleDepth(depth,nx,ny));
 
@@ -419,123 +490,344 @@ function analyse(depth) {
 
   }
 
-  // Estimate floor reference from lower-centre image.
-  const floorSamples=[];
+  return grid;
 
-  for(let y=ROWS-3;y<ROWS;y++) {
+}
 
-    for(let x=COLS/2-2;x<COLS/2+2;x++) {
+// =====================================
+// SET CLEAR FLOOR
+// =====================================
 
-      floorSamples.push(grid[y*COLS+x]);
+async function setClearFloor() {
+
+  if(!running || busy) {
+
+    alert("Start AI and wait for processing to finish.");
+
+    return;
+
+  }
+
+  try {
+
+    busy = true;
+
+    $("floorBtn").disabled = true;
+
+    status("Learning empty floor...");
+
+    const frames = [];
+
+    // Capture five depth frames
+
+    for(let i=0;i<5;i++) {
+
+      const depth = await getDepth();
+
+      frames.push(readGrid(depth));
+
+      await new Promise(resolve =>
+        setTimeout(resolve,150)
+      );
+
+    }
+
+    const reference = [];
+
+    const noise = [];
+
+    // Calculate median and variation
+
+    for(let i=0;i<COLS*ROWS;i++) {
+
+      const values = frames.map(f=>f[i]);
+
+      const base = median(values);
+
+      const deviations = values.map(
+        v=>Math.abs(v-base)
+      );
+
+      reference.push(base);
+
+      noise.push(median(deviations));
+
+    }
+
+    floorReference = reference;
+
+    floorNoise = noise;
+
+    temporalHits.fill(0);
+
+    $("floorStatus").textContent =
+    "Floor reference: Saved (5 frames)";
+
+    $("lane").textContent = "READY";
+
+    status("Empty floor learned");
+
+  }
+
+  catch(error) {
+
+    console.error(error);
+
+    status("Floor calibration failed");
+
+  }
+
+  finally {
+
+    busy = false;
+
+    $("floorBtn").disabled = false;
+
+    if(running) processFrame();
+
+  }
+
+}
+
+// =====================================
+// DISTANCE CALCULATION
+// =====================================
+
+function getDistance(depthValue) {
+
+  if(calibration.length < 2) return null;
+
+  const points = [...calibration].sort(
+    (a,b)=>a.depth-b.depth
+  );
+
+  let a,b;
+
+  if(depthValue <= points[0].depth) {
+
+    a=points[0];
+
+    b=points[1];
+
+  }
+
+  else if(
+    depthValue >= points[points.length-1].depth
+  ) {
+
+    a=points[points.length-2];
+
+    b=points[points.length-1];
+
+  }
+
+  else {
+
+    for(let i=0;i<points.length-1;i++) {
+
+      if(
+        depthValue >= points[i].depth &&
+        depthValue <= points[i+1].depth
+      ) {
+
+        a=points[i];
+
+        b=points[i+1];
+
+        break;
+
+      }
 
     }
 
   }
 
-  const floorDepth=median(floorSamples);
+  if(!a || !b || b.depth===a.depth) return null;
 
-  const minDepth=Math.min(...grid);
-  const maxDepth=Math.max(...grid);
+  const ratio =
+  (depthValue-a.depth)/(b.depth-a.depth);
 
-  const range=maxDepth-minDepth;
+  return a.distance +
+  ratio*(b.distance-a.distance);
 
-  const threshold=Math.max(
-    0.0001,
-    range*DEPTH_THRESHOLD
-  );
+}
 
-  // Create occupied-region mask.
+// =====================================
+// OBSTACLE ANALYSIS
+// =====================================
+
+function analyse(depth) {
+
+  if(!floorReference) return [];
+
+  const grid = readGrid(depth);
+
   const mask = new Uint8Array(COLS*ROWS);
+
+  // Current depth range
+
+  const minDepth = Math.min(...grid);
+
+  const maxDepth = Math.max(...grid);
+
+  const depthRange = maxDepth-minDepth;
+
+  // Compare current floor with learned floor
 
   for(let i=0;i<grid.length;i++) {
 
-    if(grid[i] > floorDepth+threshold) {
-      mask[i]=1;
+    const threshold = Math.max(
+
+      floorNoise[i]*3,
+
+      depthRange*0.025,
+
+      0.0001
+
+    );
+
+    // Higher depth value is treated as nearer.
+    // This direction must be verified with a test object.
+
+    const difference =
+    grid[i]-floorReference[i];
+
+    if(difference > threshold) {
+
+      temporalHits[i] = Math.min(
+        temporalHits[i]+1,
+        3
+      );
+
+    }
+
+    else {
+
+      temporalHits[i] = 0;
+
+    }
+
+    // Require repeated detection
+
+    if(temporalHits[i] >= 2) {
+
+      mask[i] = 1;
+
     }
 
   }
 
-  return findRegions(mask,grid,depth);
+  return findRegions(mask,grid);
+
 }
 
-// --------------------------------
+// =====================================
 // CONNECTED REGION COUNTING
-// --------------------------------
+// =====================================
 
-function findRegions(mask,grid,depth) {
+function findRegions(mask,grid) {
 
-  const visited=new Uint8Array(mask.length);
-  const regions=[];
+  const visited = new Uint8Array(mask.length);
+
+  const regions = [];
 
   for(let i=0;i<mask.length;i++) {
 
     if(!mask[i] || visited[i]) continue;
 
-    const stack=[i];
-    const cells=[];
+    const stack = [i];
 
-    visited[i]=1;
+    const cells = [];
+
+    visited[i] = 1;
 
     while(stack.length) {
 
-      const p=stack.pop();
+      const p = stack.pop();
 
       cells.push(p);
 
-      const x=p%COLS;
-      const y=Math.floor(p/COLS);
+      const x = p%COLS;
+
+      const y = Math.floor(p/COLS);
 
       for(let dy=-1;dy<=1;dy++) {
+
         for(let dx=-1;dx<=1;dx++) {
 
-          const nx=x+dx;
-          const ny=y+dy;
+          const nx = x+dx;
 
-          if(nx<0 || ny<0 ||
-             nx>=COLS || ny>=ROWS) continue;
+          const ny = y+dy;
 
-          const n=ny*COLS+nx;
+          if(
+            nx<0 || ny<0 ||
+            nx>=COLS || ny>=ROWS
+          ) continue;
+
+          const n = ny*COLS+nx;
 
           if(mask[n] && !visited[n]) {
-            visited[n]=1;
+
+            visited[n] = 1;
+
             stack.push(n);
+
           }
 
         }
+
       }
 
     }
 
-    // Ignore very small noisy regions.
-    if(cells.length<3) continue;
+    let sum = 0;
 
-    let sum=0;
-    let minX=COLS,maxX=0;
-    let minY=ROWS,maxY=0;
+    let minX=COLS, maxX=0;
+
+    let minY=ROWS, maxY=0;
 
     for(const p of cells) {
 
-      const x=p%COLS;
-      const y=Math.floor(p/COLS);
+      const x = p%COLS;
 
-      sum+=grid[p];
+      const y = Math.floor(p/COLS);
 
-      minX=Math.min(minX,x);
-      maxX=Math.max(maxX,x);
-      minY=Math.min(minY,y);
-      maxY=Math.max(maxY,y);
+      sum += grid[p];
+
+      minX = Math.min(minX,x);
+
+      maxX = Math.max(maxX,x);
+
+      minY = Math.min(minY,y);
+
+      maxY = Math.max(maxY,y);
 
     }
 
-    const avg=sum/cells.length;
+    const width = maxX-minX+1;
+
+    const height = maxY-minY+1;
+
+    // Remove tiny regions
+
+    if(cells.length < MIN_CELLS) continue;
+
+    if(width < 2 || height < 2) continue;
 
     regions.push({
-      depth:avg,
+
+      depth:sum/cells.length,
+
       x:minX,
+
       y:minY,
-      w:maxX-minX+1,
-      h:maxY-minY+1,
+
+      w:width,
+
+      h:height,
+
       cells:cells.length
+
     });
 
   }
@@ -544,112 +836,199 @@ function findRegions(mask,grid,depth) {
 
 }
 
-// --------------------------------
-// DISPLAY RESULTS
-// --------------------------------
+// =====================================
+// DISPLAY
+// =====================================
 
 function display(regions) {
 
   ctx.drawImage(video,0,0,W,H);
 
-  // Lane boundaries.
-  ctx.strokeStyle="#00d5ff";
-  ctx.lineWidth=2;
+  // Blue lane boundary
+
+  ctx.strokeStyle = "#00d5ff";
+
+  ctx.lineWidth = 2;
 
   ctx.strokeRect(
+
     LEFT*W,
+
     TOP*H,
+
     (RIGHT-LEFT)*W,
+
     (BOTTOM-TOP)*H
+
   );
 
-  let near=0;
-  let middle=0;
-  let far=0;
-  let unknown=0;
+  let near = 0;
+
+  let middle = 0;
+
+  let far = 0;
+
+  let unknown = 0;
+
+  // Draw detected regions
 
   for(const r of regions) {
 
-    const x=LEFT*W+r.x/COLS*(RIGHT-LEFT)*W;
-    const y=TOP*H+r.y/ROWS*(BOTTOM-TOP)*H;
-    const w=r.w/COLS*(RIGHT-LEFT)*W;
-    const h=r.h/ROWS*(BOTTOM-TOP)*H;
+    const x =
+    LEFT*W+r.x/COLS*(RIGHT-LEFT)*W;
 
-    ctx.strokeStyle="#ff3030";
-    ctx.lineWidth=2;
+    const y =
+    TOP*H+r.y/ROWS*(BOTTOM-TOP)*H;
+
+    const w =
+    r.w/COLS*(RIGHT-LEFT)*W;
+
+    const h =
+    r.h/ROWS*(BOTTOM-TOP)*H;
+
+    ctx.strokeStyle = "#ff3030";
+
+    ctx.lineWidth = 2;
+
     ctx.strokeRect(x,y,w,h);
 
-    const d=getDistance(r.depth);
+    const d = getDistance(r.depth);
 
-    if(d===null) {
+    if(d===null || !Number.isFinite(d)) {
 
       unknown++;
+
       continue;
 
     }
 
     if(d>=0 && d<=3) near++;
+
     else if(d>3 && d<=6) middle++;
+
     else if(d>6 && d<=10) far++;
 
-  }
+    // Show estimated distance
 
-  const total=regions.length;
+    ctx.fillStyle = "#ff3030";
 
-  $("total").textContent=total;
+    ctx.font = "12px Arial";
 
-  $("near").textContent=near;
-  $("middle").textContent=middle;
-  $("far").textContent=far;
-
-  if(calibration.length<2) {
-
-    $("lane").textContent="CALIBRATION REQUIRED";
-
-  } else if(unknown>0) {
-
-    $("lane").textContent="DISTANCE UNCERTAIN";
-
-  } else {
-
-    $("lane").textContent=
-      total>0?"BLOCKED":"CLEAR";
+    ctx.fillText(
+      d.toFixed(1)+" m",
+      x,
+      Math.max(12,y-4)
+    );
 
   }
 
-  lastResult={
-    near,middle,far,total
+  const total = regions.length;
+
+  $("total").textContent = total;
+
+  $("near").textContent = near;
+
+  $("middle").textContent = middle;
+
+  $("far").textContent = far;
+
+  if(!floorReference) {
+
+    $("lane").textContent = "FLOOR SET REQUIRED";
+
+  }
+
+  else if(total>0) {
+
+    $("lane").textContent = "BLOCKED";
+
+  }
+
+  else {
+
+    $("lane").textContent = "CLEAR";
+
+  }
+
+  if(unknown>0) {
+
+    $("calStatus").textContent =
+    "Calibration points: "+calibration.length+
+    " | Uncalibrated regions: "+unknown;
+
+  }
+
+  lastResult = {
+
+    near,
+
+    middle,
+
+    far,
+
+    total
+
   };
 
 }
 
-// --------------------------------
+// =====================================
 // MAIN AI LOOP
-// --------------------------------
+// =====================================
 
 async function processFrame() {
 
-  if(!running || busy) return;
+  if(!running) return;
 
-  busy=true;
+  if(busy) {
+
+    setTimeout(processFrame,300);
+
+    return;
+
+  }
+
+  busy = true;
 
   try {
 
     if(video.readyState>=2) {
 
-      const depth=await getDepth();
+      const depth = await getDepth();
 
-      const regions=analyse(depth);
+      if(floorReference) {
 
-      display(regions);
+        const regions = analyse(depth);
+
+        display(regions);
+
+      }
+
+      else {
+
+        ctx.drawImage(video,0,0,W,H);
+
+        ctx.strokeStyle = "#00d5ff";
+
+        ctx.strokeRect(
+          LEFT*W,
+          TOP*H,
+          (RIGHT-LEFT)*W,
+          (BOTTOM-TOP)*H
+        );
+
+        $("lane").textContent =
+        "FLOOR SET REQUIRED";
+
+      }
 
       if(bleCharacteristic && lastResult) {
 
         const message =
-          `N:${lastResult.near},`+
-          `M:${lastResult.middle},`+
-          `F:${lastResult.far},`+
-          `T:${lastResult.total}\n`;
+        `N:${lastResult.near},`+
+        `M:${lastResult.middle},`+
+        `F:${lastResult.far},`+
+        `T:${lastResult.total}\n`;
 
         await bleCharacteristic.writeValue(
           new TextEncoder().encode(message)
@@ -661,153 +1040,222 @@ async function processFrame() {
 
     }
 
-  } catch(error) {
+  }
+
+  catch(error) {
 
     console.error(error);
+
     status("Processing error: "+error.message);
 
   }
 
-  busy=false;
+  finally {
 
-  if(running) {
-    setTimeout(processFrame,700);
+    busy = false;
+
+    if(running) {
+
+      setTimeout(processFrame,700);
+
+    }
+
   }
 
 }
 
-// --------------------------------
+// =====================================
 // BLE CONNECTION
-// --------------------------------
+// =====================================
 
 async function connectBLE() {
 
   try {
 
     if(!navigator.bluetooth) {
-      alert("Web Bluetooth is not supported here.");
+
+      alert("Web Bluetooth is not supported.");
+
       return;
+
     }
 
     status("Searching ESP32...");
 
-    const device=await navigator.bluetooth.requestDevice({
-      filters:[{name:"AI_ROBOT"}],
+    bleDevice = await navigator.bluetooth.requestDevice({
+
+      filters:[
+        {name:"AI_ROBOT"}
+      ],
+
       optionalServices:[
         "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
       ]
+
     });
 
-    const server=await device.gatt.connect();
+    const server = await bleDevice.gatt.connect();
 
-    const service=await server.getPrimaryService(
+    const service = await server.getPrimaryService(
       "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
     );
 
-    bleCharacteristic=await service.getCharacteristic(
+    bleCharacteristic = await service.getCharacteristic(
       "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
     );
 
     status("ESP32 connected");
 
-  } catch(error) {
+  }
+
+  catch(error) {
 
     console.error(error);
+
     status("BLE error: "+error.message);
 
   }
 
 }
 
-// --------------------------------
-// CALIBRATION BUTTON
-// --------------------------------
+// =====================================
+// SAVE DISTANCE CALIBRATION
+// =====================================
 
-function calibrate() {
+async function calibrate() {
 
-  if(!lastResult) {
-    alert("Start AI first.");
-    return;
-  }
+  if(!running || busy || !floorReference) {
 
-  const distance=parseFloat($("knownDistance").value);
+    alert("Start AI and set the clear floor first.");
 
-  if(!Number.isFinite(distance) ||
-     distance<=0 || distance>10) {
-
-    alert("Enter a distance between 0 and 10 metres.");
     return;
 
   }
 
-  // Sample the central lane area.
-  // This must contain the test object.
-  // Re-run the model to obtain its current depth.
-  getDepth().then(depth=>{
+  try {
 
-    const values=[];
+    busy = true;
 
-    for(let y=0.35;y<0.70;y+=0.025) {
-      for(let x=0.40;x<0.60;x+=0.025) {
-        values.push(sampleDepth(depth,x,y));
-      }
+    $("calibrateBtn").disabled = true;
+
+    const distance = parseFloat(
+      $("knownDistance").value
+    );
+
+    if(
+      !Number.isFinite(distance) ||
+      distance<=0 ||
+      distance>10
+    ) {
+
+      alert("Enter a distance between 0 and 10 metres.");
+
+      return;
+
     }
 
-    const value=median(values);
+    status("Reading calibration object...");
+
+    const depth = await getDepth();
+
+    const values = [];
+
+    // Central test object area
+
+    for(let y=0.35;y<0.70;y+=0.025) {
+
+      for(let x=0.40;x<0.60;x+=0.025) {
+
+        values.push(sampleDepth(depth,x,y));
+
+      }
+
+    }
+
+    const value = median(values);
 
     calibration.push({
+
       distance:distance,
+
       depth:value
+
     });
 
-    $("calStatus").textContent=
-      "Calibration points: "+calibration.length;
+    $("calStatus").textContent =
+    "Calibration points: "+calibration.length;
 
-    status("Calibration point saved");
+    status("Distance saved");
 
-  }).catch(error=>{
+  }
+
+  catch(error) {
 
     console.error(error);
+
     status("Calibration failed");
 
-  });
+  }
+
+  finally {
+
+    busy = false;
+
+    $("calibrateBtn").disabled = false;
+
+    if(running) processFrame();
+
+  }
 
 }
 
-// --------------------------------
+// =====================================
 // STOP
-// --------------------------------
+// =====================================
 
 function stopAll() {
 
-  running=false;
+  running = false;
 
   if(cameraStream) {
 
-    cameraStream.getTracks().forEach(t=>t.stop());
-    cameraStream=null;
+    cameraStream.getTracks().forEach(
+      t=>t.stop()
+    );
+
+    cameraStream = null;
 
   }
 
-  video.srcObject=null;
+  video.srcObject = null;
 
-  if(bleCharacteristic) {
-    bleCharacteristic=null;
+  if(bleDevice && bleDevice.gatt.connected) {
+
+    bleDevice.gatt.disconnect();
+
   }
 
-  $("total").textContent="--";
-  $("near").textContent="--";
-  $("middle").textContent="--";
-  $("far").textContent="--";
-  $("lane").textContent="STOPPED";
+  bleCharacteristic = null;
+
+  bleDevice = null;
+
+  $("total").textContent = "0";
+
+  $("near").textContent = "0";
+
+  $("middle").textContent = "0";
+
+  $("far").textContent = "0";
+
+  $("lane").textContent = "STOPPED";
 
   status("Stopped");
 
 }
 
-// --------------------------------
+// =====================================
 // BUTTON EVENTS
-// --------------------------------
+// =====================================
 
 $("cameraBtn").addEventListener(
   "click",startCamera
@@ -823,6 +1271,10 @@ $("bleBtn").addEventListener(
 
 $("stopBtn").addEventListener(
   "click",stopAll
+);
+
+$("floorBtn").addEventListener(
+  "click",setClearFloor
 );
 
 $("calibrateBtn").addEventListener(
