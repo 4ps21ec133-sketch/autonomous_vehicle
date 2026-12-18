@@ -34,8 +34,8 @@ td,th{padding:5px;text-align:center;border-bottom:1px solid #2c3b4a}
   <button id="connectBtn">CONNECT ESP32</button>
   <button id="autoBtn">AUTONOMOUS MODE</button>
   <button id="remoteBtn">REMOTE MODE</button>
-  <button id="tL">TEST LEFT 40&deg;</button>
-  <button id="tR">TEST RIGHT 40&deg;</button>
+  <button id="tL">TEST LEFT TURN</button>
+  <button id="tR">TEST RIGHT TURN</button>
   <button id="calBtn">CALIBRATE FOV (box on floor, centred, 3 m ahead)</button>
 </div>
 <div class="card"><div id="view"><video id="video" autoplay playsinline muted></video><canvas id="ov"></canvas></div></div>
@@ -49,8 +49,8 @@ td,th{padding:5px;text-align:center;border-bottom:1px solid #2c3b4a}
     <div class="chip"><b>Mode</b><span id="sMode">REMOTE</span></div>
     <div class="chip"><b>Navigation</b><span id="sNav">--</span></div>
     <div class="chip"><b>Gyro (heading)</b><span id="sGyro">--</span></div>
-    <div class="chip"><b>Left 40&deg; near</b><span id="sLs">--</span></div>
-    <div class="chip"><b>Right 40&deg; near</b><span id="sRs">--</span></div>
+    <div class="chip"><b>Left side near</b><span id="sLs">--</span></div>
+    <div class="chip"><b>Right side near</b><span id="sRs">--</span></div>
     <div class="chip"><b>Last sent</b><span id="sSent">--</span></div>
     <div class="chip"><b>Camera tilt</b><span id="sTilt">--</span></div>
     <div class="chip"><b>Nearest obstacle</b><span id="sObs">--</span></div>
@@ -64,7 +64,7 @@ td,th{padding:5px;text-align:center;border-bottom:1px solid #2c3b4a}
     <tr><td>Middle 3–6 m</td><td id="o1">0</td><td id="f1">--</td><td id="b1">--</td></tr>
     <tr><td>Far 6–10 m</td><td id="o2">0</td><td id="f2">--</td><td id="b2">--</td></tr>
   </table>
-  <p class="small">Normally FORWARD. A blocked near zone stops the robot, then it checks the left/right near sectors and turns 40&deg; (measured with the phone gyroscope) toward a clear side, or stays stopped if both are blocked. Middle and far obstacles are displayed only.</p>
+  <p class="small">Normally FORWARD. A blocked near zone stops the robot, then it checks the left/right near sectors and automatically turns 20-25&deg; (measured with the phone gyroscope) toward a clear side, or stays stopped if both are blocked. Middle and far obstacles are displayed only.</p>
 </div>
 <div class="card"><div id="log"></div></div>
 
@@ -161,20 +161,20 @@ const CFG={
   FORWARD_MS:600,                 // FORWARD is valid only this long after a fresh clear result
   SETTLE_MS:250,                  // wait after a move before taking the next picture
   MAX_AGE:800, HB:250,
-  // ---- 40-degree obstacle avoidance ----
-  TURN_DEG:40,                    // each avoidance turn
-  TURN_TOL:8,                     // warn if the finished turn differs by more than this
+  // ---- automatic obstacle-avoidance turn ----
+  TURN_DEG:22.5,                  // each avoidance turn (middle of 20-25 degrees)
+  TURN_TOL:2.5,                   // finished turn outside 20-25 gives a warning in the log
   TURN_MAX_MS:3500,               // abort a turn that takes longer
   COAST0:3,                       // initial guess of extra rotation after STOP (learned automatically)
   GYRO_SIGN:1,                    // set -1 if a physical LEFT turn gives negative yaw
   GYRO_SCALE:1,                   // = real angle / logged angle (fix after a physical test)
-  SIDE_DEG_LO:18,                 // side sector starts this far off the heading...
-  SIDE_DEG_HI:40,                 // ...and ends here, or at the edge of the camera view if narrower
-  SIDE_FREE_MIN:0.70,             // min walkable fraction in the side near sector
-  SIDE_MIN_PIX:1500,              // fewer visible pixels than this = "NO VIEW" = treated as blocked
-  CONFIRM_FRAMES:2,               // blocked frames in a row before any turn
-  SIDE_CONFIRM:2,                 // clear frames in a row for the chosen side
-  MAX_TURNS:4, MAX_REVERSALS:1,   // per avoidance episode (anti-oscillation)
+  SIDE_DEG_LO:20,                 // side sector starts this far off the heading...
+  SIDE_DEG_HI:35,                 // ...and ends here, or at the edge of the camera view if narrower
+  SIDE_FREE_MIN:0.55,             // min walkable fraction in the side near sector
+  SIDE_MIN_PIX:800,               // fewer visible pixels than this = "NO VIEW" = treated as blocked
+  CONFIRM_FRAMES:1,               // blocked frames in a row before any turn
+  SIDE_CONFIRM:1,                 // clear frames in a row for the chosen side
+  MAX_TURNS:6, MAX_REVERSALS:1,   // per avoidance episode (anti-oscillation)
   EPISODE_FWD_MS:3000             // this much FORWARD driving resets the episode counters
 };
 try{const v=parseFloat(localStorage.getItem("vfov"));if(v>=25&&v<=80)CFG.VFOV_DEG=v;}catch(e){}
@@ -308,7 +308,7 @@ function goAuto(){
   if(!camOK||!aiOK){log("Start camera and wait for AI first");return;}
   if(!gyroFresh())log("WARNING: no gyro data - the robot can drive and stop but will not turn");
   mode="AUTO";clearStreak=0;navReset();q=[];lastCmd="STOP";
-  enqueue("CAM");enqueue("STOP");log("AUTONOMOUS mode (FORWARD, 40-degree avoidance turns, STOP)");
+  enqueue("CAM");enqueue("STOP");log("AUTONOMOUS mode (FORWARD, automatic "+CFG.TURN_DEG+" degree avoidance turns, STOP)");
 }
 function goRemote(){
   mode="REMOTE";clearStreak=0;navReset();q=[];lastCmd=null;
@@ -359,7 +359,7 @@ function settleTick(now){
   nav.coast=Math.max(0,Math.min(20,0.5*nav.coast+0.5*extra));
   try{localStorage.setItem("coast",String(nav.coast));}catch(e){}
   log("Turn "+nav.dir+" finished: "+fin.toFixed(1)+" deg (target "+CFG.TURN_DEG+"), learned coast "+nav.coast.toFixed(1));
-  if(Math.abs(fin-CFG.TURN_DEG)>CFG.TURN_TOL)log("WARNING: turn error "+(fin-CFG.TURN_DEG).toFixed(1)+" deg - repeat the test turns so the coast value is learned");
+  if(Math.abs(fin-CFG.TURN_DEG)>CFG.TURN_TOL)log("WARNING: turn error "+(fin-CFG.TURN_DEG).toFixed(1)+" deg (outside 20-25) - repeat the test turns so the coast value is learned");
   if(nav.test){goRemote();return;}
   nav.s="DRIVE";nav.armAt=now+CFG.SETTLE_MS;nav.msg="Turn done - checking new forward path";
 }
@@ -384,6 +384,7 @@ function navOnFrame(r){
   nav.blkN++;
   nav.lN=r.side.L.clear?nav.lN+1:0;
   nav.rN=r.side.R.clear?nav.rN+1:0;
+  log("SIDE CHECK L:"+sideTxt(r.side.L)+" | R:"+sideTxt(r.side.R)+" | near free "+(r.ratio[0]===null?"--":Math.round(r.ratio[0]*100)+"%")+" | blocked frames "+nav.blkN);
   if(nav.blkN<CFG.CONFIRM_FRAMES){nav.msg="Obstacle ahead - confirming ("+nav.blkN+"/"+CFG.CONFIRM_FRAMES+")";return;}
   let dir=null;
   if(nav.lN>=CFG.SIDE_CONFIRM)dir="LEFT";
@@ -691,12 +692,12 @@ bind("connectBtn","CONNECT ESP32",connectBLE);
 bind("autoBtn","AUTONOMOUS MODE",goAuto);
 bind("remoteBtn","REMOTE MODE",goRemote);
 bind("calBtn","CALIBRATE FOV",calibrate);
-bind("tL","TEST LEFT 40",()=>runTest("LEFT"));
-bind("tR","TEST RIGHT 40",()=>runTest("RIGHT"));
+bind("tL","TEST LEFT TURN",()=>runTest("LEFT"));
+bind("tR","TEST RIGHT TURN",()=>runTest("RIGHT"));
 $("estop").addEventListener("pointerdown",emergencyStop);
 $("estop").addEventListener("click",emergencyStop);
 loop();
-log("Ready. Serve over HTTPS. Order: START CAMERA, CONNECT ESP32, TEST LEFT/RIGHT 40 (a few times), AUTONOMOUS MODE.");
+log("Ready. Serve over HTTPS. Order: START CAMERA, CONNECT ESP32, TEST LEFT/RIGHT TURN (a few times), AUTONOMOUS MODE.");
 </script>
 <div class="small" style="text-align:center;margin:10px">— end of page —</div>
 </body></html>
